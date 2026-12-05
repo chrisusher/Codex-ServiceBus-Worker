@@ -7,4 +7,6 @@
   <Project Path="Web/Web.csproj" />
   <Project Path="JobContracts/JobContracts.csproj" />
   <Project Path="Worker/Worker.csproj" />
+  <Project Path="Formatting/CodexWorker.Formatting.csproj" />
+  <Project Path="Formatting.CodeFixes/CodexWorker.Formatting.CodeFixes.csproj" />
 </Solution>

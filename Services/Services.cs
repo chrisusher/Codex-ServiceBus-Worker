@@ -38,6 +38,7 @@ public static class Services
                 {
                     return false;
                 }
+
                 return true;
             });
         });
@@ -96,6 +97,7 @@ public static class Services
         services.AddTransient<IStorageService>(services =>
         {
             var blobServiceClient = services.GetRequiredService<BlobServiceClient>();
+
             return new BlobStorageService(blobServiceClient);
         });
 

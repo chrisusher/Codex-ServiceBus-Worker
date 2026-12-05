@@ -23,6 +23,7 @@ public sealed class Weather
 
         var response = request.CreateResponse(HttpStatusCode.OK);
         await response.WriteAsJsonAsync(forecasts);
+
         return response;
     }
 }

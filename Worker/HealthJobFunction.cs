@@ -12,35 +12,81 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
     [Function("RunHealthJob")]
     public async Task Run([ServiceBusTrigger("codex-jobs", Connection = "ServiceBusConnection")] string id, CancellationToken ct)
     {
-        // A separate finite blob lease serializes duplicate deliveries across worker instances.
-        if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidOperationException("Invalid job ID");
+        if (!Guid.TryParseExact(id, "N", out _))
+        {
+            throw new InvalidOperationException("Invalid job ID");
+        }
+
         var lease = await store.AcquireJobLeaseAsync(id, ct);
-        using var renewStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var renewal = RenewLeaseAsync(lease, renewStop.Token);
-        try { await ProcessAsync(id, ct); }
+        using var processingCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var renewalCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var renewal = RenewLeaseAsync(lease, renewalCancellation.Token, processingCancellation);
+
+        try
+        {
+            await ProcessAsync(id, lease.LeaseId, processingCancellation.Token);
+        }
         finally
         {
-            await renewStop.CancelAsync();
-            try { await renewal; } catch (OperationCanceledException) { }
-            await lease.ReleaseAsync(cancellationToken: CancellationToken.None);
+            await renewalCancellation.CancelAsync();
+
+            try
+            {
+                await renewal;
+            }
+            catch (OperationCanceledException) when (renewalCancellation.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                try
+                {
+                    await lease.ReleaseAsync(cancellationToken: CancellationToken.None);
+                }
+                catch (Azure.RequestFailedException ex) when (ex.Status is 404 or 409 or 412)
+                {
+                    logger.LogWarning("Job {JobId} lease was already lost", id);
+                }
+            }
         }
     }
 
-    private static async Task RenewLeaseAsync(Azure.Storage.Blobs.Specialized.BlobLeaseClient lease, CancellationToken ct)
+    private static async Task RenewLeaseAsync(Azure.Storage.Blobs.Specialized.BlobLeaseClient lease, CancellationToken ct, CancellationTokenSource processingCancellation)
     {
-        while (true)
+        try
         {
-            await Task.Delay(TimeSpan.FromSeconds(30), ct);
-            await lease.RenewAsync(cancellationToken: ct);
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20), ct);
+                await lease.RenewAsync(cancellationToken: ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            await processingCancellation.CancelAsync();
+            throw;
         }
     }
 
-    private async Task ProcessAsync(string id, CancellationToken ct)
+    private async Task ProcessAsync(string id, string leaseId, CancellationToken ct)
     {
         var job = await store.GetAsync(id, ct) ?? throw new InvalidOperationException($"Job {id} not found");
-        if (job.Status is "succeeded" or "failed") return;
-        await store.SaveAsync(job with { Status = "running" }, ct);
+
+        if (job.Status is "succeeded" or "failed")
+        {
+            return;
+        }
+
+        await store.SaveAsync(job with
+        {
+            Status = "running"
+        }, ct, leaseId);
         string? resultPath = null;
+
         try
         {
             var root = configuration["CodexWorkerRepo"] ?? throw new InvalidOperationException("CodexWorkerRepo is required");
@@ -50,7 +96,10 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
             File.Delete(resultPath);
             var start = new ProcessStartInfo(configuration["CodexExecutable"] ?? "codex")
             {
-                WorkingDirectory = root, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false
+                WorkingDirectory = root,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                UseShellExecute = false
             };
             start.ArgumentList.Add("exec");
             start.ArgumentList.Add("--sandbox");
@@ -63,11 +112,29 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
             var stderr = process.StandardError.ReadToEndAsync(ct);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw; }
+
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+
+                throw;
+            }
             var output = await stdout;
             var errors = await stderr;
-            if (process.ExitCode != 0) throw new InvalidOperationException($"Codex exited with code {process.ExitCode}: {errors}");
+
+            if (process.ExitCode != 0)
+            {
+                logger.LogWarning("Codex exited with code {ExitCode}: {Errors}", process.ExitCode, errors);
+                throw new InvalidOperationException($"Codex exited with code {process.ExitCode}; see worker logs");
+            }
+
             if (!File.Exists(resultPath))
             {
                 logger.LogWarning("Codex did not produce a result. Output: {Output}; errors: {Errors}", output, errors);
@@ -76,15 +143,34 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
             var result = await File.ReadAllTextAsync(resultPath, ct);
             using var json = JsonDocument.Parse(result);
             var status = json.RootElement.GetProperty("statusCode").GetInt32();
-            if (status is < 200 or >= 300) throw new InvalidOperationException($"Health endpoint returned HTTP {status}: {result}");
-            logger.LogInformation("Codex completed health job {JobId}: {Output}", id, output);
-            await store.SaveAsync(job with { Status = "succeeded", Result = result }, ct);
+
+            if (status is < 200 or >= 300)
+            {
+                throw new InvalidOperationException($"Health endpoint returned HTTP {status}: {result}");
+            }
+
+            logger.LogInformation("Codex completed health job {JobId}", id);
+            await store.SaveAsync(job with
+            {
+                Status = "succeeded",
+                Result = result
+            }, ct, leaseId);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Health job {JobId} failed", id);
-            await store.SaveAsync(job with { Status = "failed", Error = ex.Message }, CancellationToken.None);
+            await store.SaveAsync(job with
+            {
+                Status = "failed",
+                Error = ex.Message
+            }, ct, leaseId);
         }
-        finally { if (resultPath is not null) File.Delete(resultPath); }
+        finally
+        {
+            if (resultPath is not null)
+            {
+                File.Delete(resultPath);
+            }
+        }
     }
 }

@@ -15,21 +15,30 @@ public sealed class Jobs(JobStore store, ServiceBusClient bus, ILogger<Jobs> log
         var job = new HealthJob(Guid.NewGuid().ToString("N"), "pending");
         await store.InitializeAsync(ct);
         await store.SaveAsync(job, ct);
+
         try
         {
             await using var sender = bus.CreateSender("codex-jobs");
-            await sender.SendMessageAsync(new ServiceBusMessage(job.Id) { MessageId = job.Id }, ct);
+            await sender.SendMessageAsync(new ServiceBusMessage(job.Id)
+            {
+                MessageId = job.Id
+            }, ct);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to publish job {JobId}", job.Id);
-            await store.SaveAsync(job with { Status = "failed", Error = "Queue publication failed" }, CancellationToken.None);
+
             return request.CreateResponse(HttpStatusCode.ServiceUnavailable);
         }
         var response = request.CreateResponse(HttpStatusCode.Accepted);
-        var statusUrl = new Uri(request.Url, $"/api/jobs/{job.Id}").ToString();
+        var statusUrl = $"/api/jobs/{job.Id}";
         response.Headers.Add("Location", statusUrl);
-        await response.WriteAsJsonAsync(new { job.Id, statusUrl }, ct);
+        await response.WriteAsJsonAsync(new
+        {
+            job.Id,
+            statusUrl
+        }, ct);
+
         return response;
     }
 
@@ -38,7 +47,12 @@ public sealed class Jobs(JobStore store, ServiceBusClient bus, ILogger<Jobs> log
     {
         var job = await store.GetAsync(id, ct);
         var response = request.CreateResponse(job is null ? HttpStatusCode.NotFound : HttpStatusCode.OK);
-        if (job is not null) await response.WriteAsJsonAsync(job, ct);
+
+        if (job is not null)
+        {
+            await response.WriteAsJsonAsync(job, ct);
+        }
+
         return response;
     }
 }
