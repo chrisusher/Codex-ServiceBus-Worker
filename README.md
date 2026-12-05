@@ -25,6 +25,8 @@ curl -i -X POST "$API_URL/api/jobs/health"
 curl "$API_URL/api/jobs/$JOB_ID"
 ```
 
+The worker logs the Codex executable, arguments, working directory, stdout, stderr, and exit code in Aspire as the job runs. These logs can contain prompts and command output, so restrict access to them.
+
 Poll until `Status` is `succeeded` or `failed`. A successful result contains the HTTP status and body returned by `/api/health`. Check the worker logs in the dashboard for the Codex invocation. The `HealthTargetUrl` injected by Aspire points at the local API; on the VPS set it to the deployed API's `/api/health` URL.
 
 ## Azure and VPS

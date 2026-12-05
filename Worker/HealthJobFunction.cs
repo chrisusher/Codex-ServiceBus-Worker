@@ -72,6 +72,16 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
         }
     }
 
+    private async Task LogCodexStreamAsync(StreamReader reader, string jobId, string stream)
+    {
+        string? line;
+
+        while ((line = await reader.ReadLineAsync()) is not null)
+        {
+            logger.LogInformation("Codex {Stream} for job {JobId}: {Line}", stream, jobId, line);
+        }
+    }
+
     private async Task ProcessAsync(string id, string leaseId, CancellationToken ct)
     {
         var job = await store.GetAsync(id, ct) ?? throw new InvalidOperationException($"Job {id} not found");
@@ -107,9 +117,13 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
             start.ArgumentList.Add("Use the $codexworker-health skill. Read .agents/skills/codexworker-health/SKILL.md and run python3 .agents/skills/codexworker-health/check.py exactly once; it must write the result file specified by CODEXWORKER_RESULT_PATH. Report the result.");
             start.Environment["CODEXWORKER_HEALTH_URL"] = url;
             start.Environment["CODEXWORKER_RESULT_PATH"] = resultPath;
+            logger.LogInformation(
+                "Starting Codex for job {JobId}: executable {Executable}; arguments {Arguments}; working directory {WorkingDirectory}",
+                id, start.FileName, JsonSerializer.Serialize(start.ArgumentList), start.WorkingDirectory);
+
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start Codex");
-            var stdout = process.StandardOutput.ReadToEndAsync(ct);
-            var stderr = process.StandardError.ReadToEndAsync(ct);
+            var stdout = LogCodexStreamAsync(process.StandardOutput, id, "stdout");
+            var stderr = LogCodexStreamAsync(process.StandardError, id, "stderr");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
 
@@ -124,20 +138,21 @@ public sealed class HealthJobFunction(JobStore store, IConfiguration configurati
                     process.Kill(entireProcessTree: true);
                 }
 
+                await process.WaitForExitAsync(CancellationToken.None);
+                await Task.WhenAll(stdout, stderr);
                 throw;
             }
-            var output = await stdout;
-            var errors = await stderr;
+
+            await Task.WhenAll(stdout, stderr);
+            logger.LogInformation("Codex exited for job {JobId} with code {ExitCode}", id, process.ExitCode);
 
             if (process.ExitCode != 0)
             {
-                logger.LogWarning("Codex exited with code {ExitCode}: {Errors}", process.ExitCode, errors);
                 throw new InvalidOperationException($"Codex exited with code {process.ExitCode}; see worker logs");
             }
 
             if (!File.Exists(resultPath))
             {
-                logger.LogWarning("Codex did not produce a result. Output: {Output}; errors: {Errors}", output, errors);
                 throw new InvalidOperationException("Codex did not produce a health result; see worker logs");
             }
             var result = await File.ReadAllTextAsync(resultPath, ct);
