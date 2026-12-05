@@ -50,14 +50,14 @@ public static class Services
                 ?? throw new InvalidOperationException("ConnectionStrings:Storage is not set in configuration");
 
             config.AddBlobServiceClient(storageConnectionString)
-                .WithName("AppTemplate");
+                .WithName("CodexWorker");
 
             // Add KeyVault
             var keyVaultConfig = configuration
                 .GetSection("KeyVault")
                 .Get<KeyVaultConfig>();
 
-            config.AddSecretClient(new Uri(configuration["APP_TEMPLATE_SECRETS_URI"] ?? throw new InvalidOperationException("APP_TEMPLATE_SECRETS_URI is not set in configuration")));
+            config.AddSecretClient(new Uri(configuration["CODEXWORKER_SECRETS_URI"] ?? throw new InvalidOperationException("CODEXWORKER_SECRETS_URI is not set in configuration")));
         });
 
         #endregion
@@ -77,7 +77,7 @@ public static class Services
 
             var databaseName = ResolveCosmosDatabaseName(configuration, globalConfig.Environment);
 
-            Console.WriteLine($"[AppTemplate] Using Cosmos endpoint '{accountEndpoint}' and database '{databaseName}'.");
+            Console.WriteLine($"[CodexWorker] Using Cosmos endpoint '{accountEndpoint}' and database '{databaseName}'.");
 
             options.UseCosmos(
                 accountEndpoint,

@@ -5,4 +5,6 @@
   <Project Path="Services/Services.csproj" />
   <Project Path="Shared/Shared.csproj" />
   <Project Path="Web/Web.csproj" />
+  <Project Path="JobContracts/JobContracts.csproj" />
+  <Project Path="Worker/Worker.csproj" />
 </Solution>

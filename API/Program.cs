@@ -5,7 +5,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
-using Services;
+using JobContracts;
+using Azure.Messaging.ServiceBus;
 
 var host = new HostBuilder()
 	.ConfigureFunctionsWebApplication(app =>
@@ -58,7 +59,8 @@ var host = new HostBuilder()
 		services.AddHttpClient();
 
 		var configuration = context.Configuration;
-		services.AddServices(configuration);
+		services.AddSingleton(new JobStore(configuration["JobStorage"] ?? throw new InvalidOperationException("JobStorage is required")));
+        services.AddSingleton(new ServiceBusClient(configuration["ServiceBusConnection"] ?? throw new InvalidOperationException("ServiceBusConnection is required")));
 	})
 	.Build();
 

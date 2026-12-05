@@ -2,8 +2,11 @@ using Aspire.Hosting.Foundry;
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-builder.Environment.ApplicationName = "App-Template";
+builder.Environment.ApplicationName = "CodexWorker";
 
+// Set EnableExistingResources=true to retain the original sample resource graph.
+if (string.Equals(builder.Configuration["EnableExistingResources"], "true", StringComparison.OrdinalIgnoreCase))
+{
 // Parameters
 var environment = builder.AddParameter("environment", false);
 
@@ -32,22 +35,22 @@ storage.AddTables("tables");
 var cosmosDb = builder.AddAzureCosmosDB("cosmosDb")
 .WithAccessKeyAuthentication();
 
-var database = cosmosDb.AddCosmosDatabase("database", "app-template");
+var database = cosmosDb.AddCosmosDatabase("database", "codexworker");
 database.AddContainer("weather", "/id", "weather");
 
 // Key Vault
-var keyVault = builder.AddAzureKeyVault("app-template-secrets");
+var keyVault = builder.AddAzureKeyVault("codexworker-secrets");
 
 // Service Bus
-var serviceBus = builder.AddAzureServiceBus("app-template-service-bus");
+var serviceBus = builder.AddAzureServiceBus("codexworker-service-bus");
 var weatherQueue = serviceBus.AddServiceBusQueue("weather-queue", "weather-queue");
 
 var dashboardOtlpEndpoint = builder.Configuration["ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL"];
 var otlpProtocol = string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_PROTOCOL"]) ? "grpc" : builder.Configuration["OTEL_EXPORTER_OTLP_PROTOCOL"];
 
 // Foundry
-var foundry = builder.AddFoundry("app-template-ai");
-var foundryProject = foundry.AddProject("app-template-ai-project");
+var foundry = builder.AddFoundry("codexworker-ai");
+var foundryProject = foundry.AddProject("codexworker-ai-project");
 var luna = foundry.AddDeployment("gpt56-luna", FoundryModel.OpenAI.Gpt56Luna);
 
 var api = builder.AddAzureFunctionsProject("API", "../API/API.csproj")
@@ -79,5 +82,29 @@ builder.AddBlazorGateway("frontend-gateway")
     .WithExternalHttpEndpoints()
     .WithHttpHealthCheck("/frontend/")
     .WithBlazorClientApp(frontend);
+
+
+}
+else
+{
+    var storage = builder.AddAzureStorage("jobstorage").RunAsEmulator();
+    var blobs = storage.AddBlobs("jobblobs");
+    var bus = builder.AddAzureServiceBus("servicebus").RunAsEmulator();
+    var queue = bus.AddServiceBusQueue("codex-jobs", "codex-jobs");
+    var repo = builder.AddParameter("codex-worker-repo");
+    var api = builder.AddAzureFunctionsProject("api", "../API/API.csproj")
+        .WithHostStorage(storage)
+        .WithEnvironment("JobStorage", blobs.Resource.ConnectionStringExpression)
+        .WithEnvironment("ServiceBusConnection", bus.Resource.ConnectionStringExpression)
+        .WaitFor(blobs).WaitFor(queue)
+        .WithExternalHttpEndpoints();
+    builder.AddAzureFunctionsProject("worker", "../Worker/Worker.csproj")
+        .WithHostStorage(storage)
+        .WithEnvironment("JobStorage", blobs.Resource.ConnectionStringExpression)
+        .WithEnvironment("ServiceBusConnection", bus.Resource.ConnectionStringExpression)
+        .WithEnvironment("CodexWorkerRepo", repo)
+        .WithEnvironment("HealthTargetUrl", ReferenceExpression.Create($"{api.GetEndpoint("http")}/api/health"))
+        .WaitFor(blobs).WaitFor(queue).WaitFor(api);
+}
 
 builder.Build().Run();
